@@ -1,0 +1,84 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+package detector
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ArchdevilForge/kairos/internal/types"
+)
+
+func TestVolumeSpikeDetector_Emits(t *testing.T) {
+	d := NewVolumeSpikeDetector(types.VolumeSpikeConfig{
+		Enabled:           true,
+		Multiplier:        2.0,
+		WindowMinutes:     10,
+		MinNotifyInterval: "0s",
+	})
+	d.minNotifyInterval = 0
+	d.windowMinutes = 10
+	d.minHistorySeconds = 600
+
+	now := float64(time.Now().UnixMilli()) / 1000
+	var points []volPoint
+	baseVol := 1000.0
+	for i := 0; i < 620; i++ {
+		ts := now - float64(620-i)*60
+		points = append(points, volPoint{ts: ts, vol: baseVol + float64(i)*5})
+	}
+	lastVol := points[len(points)-1].vol
+	points = append(points, volPoint{ts: now, vol: lastVol + 50000})
+	d.volumeHistory["BTC/USDT:USDT"] = points
+	d.lastPrice["BTC/USDT:USDT"] = 100
+
+	d.checkSpike("BTC/USDT:USDT", now)
+	select {
+	case evt := <-d.Events():
+		if evt.EventType != "volume_spike" {
+			t.Fatalf("event: %+v", evt)
+		}
+	default:
+		t.Fatal("expected volume_spike event")
+	}
+}
+
+func TestPriceVelocityDetector_Emits(t *testing.T) {
+	d := NewPriceVelocityDetector(types.PriceVelocityConfig{
+		Enabled:         true,
+		Windows:         []types.PriceWindow{{Seconds: 30, Threshold: 0.5}},
+		CooldownSeconds: 0,
+	})
+	d.cooldown = 0
+
+	now := time.Now()
+	ts := float64(now.UnixMilli()) / 1000
+	d.priceHistory["BTC/USDT:USDT"] = []pricePoint{
+		{ts: ts - 90, price: 100},
+		{ts: ts - 60, price: 100},
+		{ts: ts - 45, price: 100},
+		{ts: ts - 5, price: 100},
+		{ts: ts, price: 102},
+	}
+	d.checkVelocity("BTC/USDT:USDT", 102, ts, now)
+
+	select {
+	case evt := <-d.Events():
+		if evt.EventType != "price_velocity" {
+			t.Fatalf("event: %+v", evt)
+		}
+	default:
+		t.Fatal("expected price_velocity event")
+	}
+}
+
+func TestParseDuration(t *testing.T) {
+	if parseDuration("30s") != 30*time.Second {
+		t.Fatal("30s")
+	}
+	if parseDuration("120") != 120*time.Second {
+		t.Fatal("plain seconds")
+	}
+	if parseDuration("") != 0 {
+		t.Fatal("empty")
+	}
+}
